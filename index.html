@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Voxel Art - Exportación GLB</title>
+    <style>
+        /* Estilos CSS Base */
+        body { margin: 0; overflow: hidden; font-family: 'Courier New', Courier, monospace; width: 100vw; height: 100vh; }
+        
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            background: rgba(255, 255, 255, 0.95);
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.15);
+            z-index: 100;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            width: 220px;
+            backdrop-filter: blur(5px);
+        }
+
+        label { font-size: 11px; font-weight: 800; text-transform: uppercase; color: #555; letter-spacing: 1px; }
+        
+        input[type="color"] { 
+            width: 100%; border: none; height: 35px; cursor: pointer; border-radius: 4px; 
+            padding: 0; background: none;
+        }
+        
+        input[type="range"] { width: 100%; cursor: pointer; }
+        .slider-value { text-align: right; font-size: 12px; color: #333; margin-top: -10px; margin-bottom: 5px;}
+
+        button {
+            background: #222;
+            color: white;
+            border: none;
+            padding: 12px;
+            cursor: pointer;
+            text-transform: uppercase;
+            font-weight: bold;
+            font-size: 11px;
+            border-radius: 6px;
+            transition: all 0.2s;
+            letter-spacing: 1px;
+        }
+        button:hover { background: #444; transform: translateY(-2px); }
+        button:active { transform: translateY(0); }
+        
+        /* Estilo específico para el botón de exportación GLB */
+        #btn-export-glb {
+            background: #5b21b6; 
+            margin-top: 10px;
+        }
+        #btn-export-glb:hover {
+            background: #7c3aed;
+        }
+
+        #instructions {
+            position: absolute;
+            bottom: 30px;
+            width: 100%;
+            text-align: center;
+            color: #666;
+            pointer-events: none;
+            text-transform: uppercase;
+            font-size: 11px;
+            letter-spacing: 2px;
+            font-weight: bold;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "gsap": "https://unpkg.com/gsap@3.12.2/index.js",
+                "GLTFExporter": "https://unpkg.com/three@0.160.0/examples/jsm/exporters/GLTFExporter.js" 
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="ui-container">
+        <label>Tamaño Grilla</label>
+        <input type="range" id="gridSizeSlider" min="3" max="9" step="1" value="5">
+        <div class="slider-value" id="gridSizeDisplay">5 x 5</div>
+
+        <hr style="width:100%; border: 0; border-top: 1px solid #eee; margin: 5px 0;">
+
+        <label>Color Cubo</label>
+        <input type="color" id="cubeColor" value="#00aaff">
+        
+        <label>Color Trazo</label>
+        <input type="color" id="strokeColor" value="#004477">
+
+        <label>Fondo</label>
+        <input type="color" id="bgColor" value="#f2f8ff">
+
+        <hr style="width:100%; border: 0; border-top: 1px solid #eee; margin: 5px 0;">
+        
+        <button id="btn-save">📸 Guardar PNG</button>
+        <button id="btn-clear">🗑️ Borrar Todo</button>
+        <button id="btn-export-glb">💾 Exportar .GLB</button>
+    </div>
+
+    <div id="instructions">Click: Crear • Shift + Click: Borrar</div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { gsap } from 'gsap'; 
+        import { GLTFExporter } from 'GLTFExporter'; 
+
+        let camera, scene, renderer;
+        let plane;
+        let gridHelper;
+        let pointer, raycaster;
+
+        const objects = []; 
+        let currentGridSize = 5;
+        let currentVoxelSize;
+        const totalCanvasWidth = 500; 
+        const camPositionFactor = 1.0; 
+        const cameraZoomFactor = 1.5;
+
+        init();
+        animate(); 
+
+        // --- Funciones Auxiliares para Exportación ---
+
+        function saveArrayBuffer(buffer, filename) {
+            save(new Blob([buffer], { type: 'application/octet-stream' }), filename);
+        }
+
+        function save(blob, filename) {
+            const link = document.createElement('a');
+            link.style.display = 'none';
+            document.body.appendChild(link);
+            link.href = URL.createObjectURL(blob);
+            link.download = filename;
+            link.click();
+            document.body.removeChild(link);
+        }
+
+        function exportGLB() {
+            const exporter = new GLTFExporter();
+            const exportGroup = new THREE.Group();
+            
+            // Recolectar solo los voxeles, clonarlos y limpiar sus hijos (líneas)
+            objects.filter(obj => obj !== plane && obj !== gridHelper).forEach(voxel => {
+                const clone = voxel.clone();
+                clone.children = []; 
+                exportGroup.add(clone);
+            });
+
+            if (exportGroup.children.length === 0) {
+                alert("¡No hay nada para exportar! Agrega algunos cubos.");
+                return;
+            }
+            
+            // Opciones de exportación: binario = true (GLB)
+            const options = {
+                trs: false, 
+                onlyVisible: true,
+                binary: true 
+            };
+
+            exporter.parse(
+                exportGroup, 
+                function (result) {
+                    saveArrayBuffer(result, `voxel_art_${Date.now()}.glb`);
+                }, 
+                options
+            );
+        }
+
+        // --- Inicialización y Bucle de Renderizado ---
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0xf2f8ff);
+
+            const aspect = window.innerWidth / window.innerHeight;
+            const cameraViewSize = totalCanvasWidth * cameraZoomFactor; 
+            
+            camera = new THREE.OrthographicCamera(
+                -cameraViewSize * aspect / 2, 
+                cameraViewSize * aspect / 2,  
+                cameraViewSize / 2,           
+                -cameraViewSize / 2,          
+                1, 
+                2000
+            );
+            
+            camera.position.set(
+                totalCanvasWidth * camPositionFactor, 
+                totalCanvasWidth * camPositionFactor, 
+                totalCanvasWidth * camPositionFactor
+            );
+            camera.lookAt(0, 0, 0);
+
+            const ambientLight = new THREE.AmbientLight(0xffffff, 1.2); 
+            scene.add(ambientLight);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1.5); 
+            dirLight.position.set(100, 200, 50);
+            scene.add(dirLight);
+
+            raycaster = new THREE.Raycaster();
+            pointer = new THREE.Vector2();
+
+            const planeGeo = new THREE.PlaneGeometry(totalCanvasWidth, totalCanvasWidth); 
+            planeGeo.rotateX(-Math.PI / 2);
+            plane = new THREE.Mesh(planeGeo, new THREE.MeshBasicMaterial({ visible: false }));
+            scene.add(plane);
+            objects.push(plane);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            onWindowResize(); 
+            updateGrid(currentGridSize);
+
+            document.addEventListener('pointerdown', onPointerDown);
+            window.addEventListener('resize', onWindowResize);
+
+            setupUI();
+        }
+
+        function animate() {
+            requestAnimationFrame(animate); 
+            renderer.render(scene, camera); 
+        }
+
+        function setupUI() {
+            const slider = document.getElementById('gridSizeSlider');
+            const display = document.getElementById('gridSizeDisplay');
+            
+            slider.addEventListener('input', (e) => {
+                const size = parseInt(e.target.value);
+                display.innerText = `${size} x ${size}`;
+                updateGrid(size);
+                clearCanvas();
+            });
+
+            document.getElementById('bgColor').addEventListener('input', (e) => {
+                scene.background.set(e.target.value);
+            });
+            
+            document.getElementById('btn-save').addEventListener('click', saveImage);
+            document.getElementById('btn-clear').addEventListener('click', clearCanvas);
+            document.getElementById('btn-export-glb').addEventListener('click', exportGLB); // Conexión del botón GLB
+        }
+
+        function updateGrid(size) {
+            currentGridSize = size;
+            currentVoxelSize = totalCanvasWidth / currentGridSize; 
+
+            if (gridHelper) scene.remove(gridHelper);
+            
+            gridHelper = new THREE.GridHelper(totalCanvasWidth, currentGridSize, 0x888888, 0xcccccc);
+            gridHelper.position.set(0, 0.01, 0); 
+            scene.add(gridHelper);
+            
+            if (objects.indexOf(gridHelper) === -1) {
+                objects.push(gridHelper);
+            }
+        }
+
+        function onWindowResize() {
+            const aspect = window.innerWidth / window.innerHeight;
+            const cameraViewSize = totalCanvasWidth * cameraZoomFactor; 
+            
+            camera.left = -cameraViewSize * aspect / 2;
+            camera.right = cameraViewSize * aspect / 2;
+            camera.top = cameraViewSize / 2;
+            camera.bottom = -cameraViewSize / 2;
+            
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function onPointerDown(event) {
+            if (event.target.closest('#ui-container')) return;
+
+            pointer.set(
+                (event.clientX / window.innerWidth) * 2 - 1,
+                -(event.clientY / window.innerHeight) * 2 + 1
+            );
+
+            raycaster.setFromCamera(pointer, camera);
+            const intersects = raycaster.intersectObjects(objects, false);
+
+            if (intersects.length > 0) {
+                const intersect = intersects[0];
+                
+                if (event.shiftKey) { 
+                    if (intersect.object !== plane && intersect.object !== gridHelper) {
+                        animateVoxelRemoval(intersect.object); 
+                    }
+                    return;
+                }
+
+                if (intersect.object === gridHelper) return; 
+
+                const voxelPos = new THREE.Vector3().copy(intersect.point).add(intersect.face.normal);
+                
+                // Lógica de SNAPPING 
+                voxelPos.divideScalar(currentVoxelSize).floor().multiplyScalar(currentVoxelSize).addScalar(currentVoxelSize / 2);
+
+                const halfCanvas = totalCanvasWidth / 2;
+                voxelPos.x = THREE.MathUtils.clamp(voxelPos.x, -halfCanvas + currentVoxelSize / 2, halfCanvas - currentVoxelSize / 2);
+                voxelPos.z = THREE.MathUtils.clamp(voxelPos.z, -halfCanvas + currentVoxelSize / 2, halfCanvas - currentVoxelSize / 2);
+
+                createVoxel(voxelPos);
+            }
+        }
+
+        function createVoxel(position) {
+            const voxelColor = document.getElementById('cubeColor').value;
+            const strokeColor = document.getElementById('strokeColor').value;
+
+            const geometry = new THREE.BoxGeometry(currentVoxelSize, currentVoxelSize, currentVoxelSize);
+            
+            const material = new THREE.MeshStandardMaterial({ 
+                color: voxelColor,
+                roughness: 0.8, 
+                metalness: 0.1
+            }); 
+            const voxel = new THREE.Mesh(geometry, material);
+            
+            const edges = new THREE.EdgesGeometry(geometry);
+            const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: strokeColor }));
+            voxel.add(line);
+
+            voxel.position.copy(position);
+            voxel.scale.set(0.01, 0.01, 0.01); 
+            scene.add(voxel);
+            objects.push(voxel);
+
+            gsap.to(voxel.scale, {
+                x: 1, y: 1, z: 1,
+                duration: 0.2,
+                ease: "back.out(2)" 
+            });
+        }
+
+        function animateVoxelRemoval(voxel) {
+            gsap.to(voxel.scale, {
+                x: 0.01, y: 0.01, z: 0.01,
+                duration: 0.15,
+                ease: "power1.in",
+                onComplete: () => {
+                    scene.remove(voxel);
+                    objects.splice(objects.indexOf(voxel), 1);
+                    voxel.geometry.dispose();
+                    if (voxel.material) voxel.material.dispose();
+                    if (voxel.children[0]) {
+                        voxel.children[0].geometry.dispose();
+                        if (voxel.children[0].material) voxel.children[0].material.dispose();
+                    }
+                }
+            });
+        }
+
+        function saveImage() {
+            renderer.render(scene, camera);
+            const link = document.createElement('a');
+            link.download = `voxel-art-${Date.now()}.png`;
+            link.href = renderer.domElement.toDataURL('image/png');
+            link.click();
+        }
+
+        function clearCanvas() {
+            const voxelsToRemove = objects.filter(obj => obj !== plane && obj !== gridHelper);
+
+            if (voxelsToRemove.length === 0) return;
+
+            const timeline = gsap.timeline({
+                onComplete: () => {
+                    voxelsToRemove.forEach(voxel => {
+                        scene.remove(voxel);
+                        voxel.geometry.dispose();
+                        if (voxel.material) voxel.material.dispose();
+                        if (voxel.children[0]) {
+                            voxel.children[0].geometry.dispose();
+                            if (voxel.children[0].material) voxel.children[0].material.dispose();
+                        }
+                    });
+                    objects.length = 0; 
+                    objects.push(plane, gridHelper);
+                }
+            });
+
+            voxelsToRemove.forEach(voxel => {
+                timeline.to(voxel.scale, {
+                    x: 0.01, y: 0.01, z: 0.01,
+                    duration: 0.1,
+                    ease: "power1.in"
+                }, "<0.01");
+            });
+        }
+    </script>
+</body>
+</html>
